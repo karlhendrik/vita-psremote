@@ -31,6 +31,7 @@
 
 #include <stdbool.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/display.h>
 #include <psp2/videodec.h>
@@ -1193,6 +1194,22 @@ static int video_setup_avc_lib(int width, int height, SceVideodecCtrl *libCtrl,
   /* Mitigation, see public_decoder_calls_redirected(): the public calls would jump into another
    * app's leftover hook, so this session takes the Internal entry points (as 1080p always does).
    * The reference count for the size is kept. */
+  /* Local (2026-12-01), measured on a PCH-1104 at 960x540, 30 fps: the Internal entry points hand
+   * a picture back after 2 frames (35 ms held, PIPE/DECHOLD hold=2 lag=1), the public ones after
+   * 4 (102 ms, hold=4 lag=3). So screen-sized streams take the Internal path too. The file
+   * ux0:data/vita-chiaki/public_decoder.on switches this off without a rebuild. */
+  if (!plan.use_internal && width <= (int)VIDEO_GEOMETRY_SCREEN_W) {
+    SceIoStat keep_public;
+    if (sceIoGetstat("ux0:data/vita-chiaki/public_decoder.on", &keep_public) < 0) {
+      LOGD("DECODE/PATH %dx%d takes the Internal entry points for the shorter decoder hold "
+           "(public_decoder.on absent), refs=%d",
+           width, height, plan.ref_frames);
+      plan.use_internal = 1;
+    } else {
+      LOGD("DECODE/PATH %dx%d stays on the public entry points (public_decoder.on present)", width,
+           height);
+    }
+  }
   if (!plan.use_internal && public_decoder_calls_redirected()) {
     LOGE(
         "DECODE/HOOKCHK public decoder calls are hooked by another app's plugin (reAvPlayer "
