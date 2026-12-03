@@ -596,6 +596,11 @@ void *host_input_thread_func(void *user) {
       stream->controller_state.l2_state = 0x00;
       stream->controller_state.r2_state = 0x00;
 
+      /* Local (2026-12-01): one log line whenever the set of touch-made or combo-made inputs
+       * changes, to find stray presses. Read-only; nothing here alters what is sent. */
+      uint32_t trace_rear_sig = 0, trace_front_btn = 0, trace_front_n = 0, trace_front_tp = 0;
+      int trace_rear_x = -1, trace_rear_y = -1, trace_front_x = -1, trace_front_y = -1;
+      uint32_t trace_btn_before_rear = stream->controller_state.buttons;
       bool reartouch_right = false;
       bool reartouch_left = false;
       bool mapped_touch_seen[CHIAKI_CONTROLLER_TOUCHES_MAX] = {false};
@@ -614,6 +619,14 @@ void *host_input_thread_func(void *user) {
 
         VitakiCtrlIn grid_input =
             rear_grid_input_from_touch(x, y, TOUCH_MAX_WIDTH, TOUCH_MAX_HEIGHT);
+        trace_rear_sig |= 0x80000000u;
+        if (trace_rear_x < 0) {
+          trace_rear_x = x;
+          trace_rear_y = y;
+        }
+        if (grid_input >= VITAKI_CTRL_IN_REARTOUCH_GRID_START &&
+            grid_input < VITAKI_CTRL_IN_REARTOUCH_GRID_END)
+          trace_rear_sig |= 1u << (grid_input - VITAKI_CTRL_IN_REARTOUCH_GRID_START);
         if (grid_input != VITAKI_CTRL_IN_NONE && grid_input < VITAKI_CTRL_IN_COUNT) {
           VitakiCtrlOut mapped = vcmi.in_out_btn[grid_input];
           if (mapped == VITAKI_CTRL_OUT_L2) {
@@ -626,6 +639,8 @@ void *host_input_thread_func(void *user) {
         }
       }
 
+      uint32_t trace_rear_btn = stream->controller_state.buttons & ~trace_btn_before_rear;
+      int trace_rear_l2 = stream->controller_state.l2_state, trace_rear_r2 = stream->controller_state.r2_state;
 #if VITARPS5_DEBUG_TOOLS
       for (int w_i = 0; w_i < DEBUG_WIDGET_TOUCH_SLOTS; w_i++)
         widget_touches[w_i].seen = false;
@@ -664,6 +679,13 @@ void *host_input_thread_func(void *user) {
             &front_touch_zones, vita_touch_id, x, y, TOUCH_MAX_WIDTH, TOUCH_MAX_HEIGHT, &vcmi);
         if (!zone_outcome)
           continue;
+        trace_front_n++;
+        trace_front_btn |= zone_outcome->buttons;
+        trace_front_tp |= zone_outcome->to_touchpad ? 1u : 0u;
+        if (trace_front_x < 0) {
+          trace_front_x = x;
+          trace_front_y = y;
+        }
         stream->controller_state.buttons |= zone_outcome->buttons;
         if (zone_outcome->l2)
           stream->controller_state.l2_state = 0xff;
@@ -857,6 +879,33 @@ void *host_input_thread_func(void *user) {
         }
       }
 
+      {
+        static uint32_t trace_prev_rear, trace_prev_front, trace_prev_combo;
+        uint32_t trace_front_sig = (trace_front_n << 24) | (trace_front_tp << 20) | (trace_front_btn & 0xFFFFF);
+        uint32_t trace_combo = 0;
+        if (vitaki_select_start_mapped && (ctrl.buttons & SCE_CTRL_SELECT) && (ctrl.buttons & SCE_CTRL_START))
+          trace_combo |= 1;
+        if (vitaki_left_square_mapped && (ctrl.buttons & SCE_CTRL_LEFT) && (ctrl.buttons & SCE_CTRL_SQUARE))
+          trace_combo |= 2;
+        if (vitaki_right_circle_mapped && (ctrl.buttons & SCE_CTRL_RIGHT) && (ctrl.buttons & SCE_CTRL_CIRCLE))
+          trace_combo |= 4;
+        if (trace_rear_sig != trace_prev_rear) {
+          LOGD("INPUT/REAR touching=%d zones=0x%05x raw=%d,%d buttons=0x%x l2=%d r2=%d",
+               (int)(trace_rear_sig >> 31), (unsigned)(trace_rear_sig & 0x3FFFF), trace_rear_x, trace_rear_y,
+               (unsigned)trace_rear_btn, trace_rear_l2 ? 1 : 0, trace_rear_r2 ? 1 : 0);
+          trace_prev_rear = trace_rear_sig;
+        }
+        if (trace_front_sig != trace_prev_front) {
+          LOGD("INPUT/FRONT touches=%u raw=%d,%d buttons=0x%x touchpad=%u", (unsigned)trace_front_n,
+               trace_front_x, trace_front_y, (unsigned)trace_front_btn, (unsigned)trace_front_tp);
+          trace_prev_front = trace_front_sig;
+        }
+        if (trace_combo != trace_prev_combo) {
+          LOGD("INPUT/COMBO select+start=%d left+square=%d right+circle=%d", (int)(trace_combo & 1),
+               (int)((trace_combo >> 1) & 1), (int)((trace_combo >> 2) & 1));
+          trace_prev_combo = trace_combo;
+        }
+      }
       chiaki_session_set_controller_state_ts(&stream->session, &stream->controller_state,
                                              start_time_us);
 #if VITARPS5_DEBUG_TOOLS
