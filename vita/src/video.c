@@ -852,6 +852,102 @@ extern SceInt32 sceAvcdecDecodeGetPictureWithWorkPictureInternal(SceAvcdecCtrl *
                                                                  SceAvcdecArrayPicture *work,
                                                                  SceInt32 *pic);
 
+/* Stale decoder hook check (crash at stream start, prefetch abort inside sceVideodecQueryMemSize).
+ *
+ * Every SceVideodecUser call in the firmware's SceAvcodecUser module is an 8-byte Thumb wrapper,
+ * push {r3, lr} / blx <syscall stub> / pop {r3, pc}, and that module's code is one copy shared by
+ * all processes. A taiHEN plugin loaded into ANOTHER app that hooks those syscall stubs (reAvPlayer
+ * does, for the five public calls listed below) overwrites the shared stub with an absolute jump,
+ * ldr pc, [pc, #-4] followed by the handler address. taiHEN does not write the original bytes back
+ * when that app exits without releasing its hooks, so until the next reboot the stub jumps to an
+ * address that was only code in that other app, and the first public decoder call made here dies.
+ * The Internal entry points go through other stubs, which that plugin does not touch.
+ *
+ * So before the public entry points are used, the stubs behind them are read. If one carries such
+ * a jump, the session uses the Internal entry points instead. Code that does not have exactly the
+ * expected shape is left alone, and then nothing changes. */
+#define HOOKCHK_ARM_LDR_PC_PC_M4 0xE51FF004u /* ldr pc, [pc, #-4] */
+#define HOOKCHK_THUMB_PUSH_R3_LR 0xB508u
+#define HOOKCHK_THUMB_POP_R3_PC 0xBD08u
+/* A wrapper and its syscall stub are in the same small module (SceAvcodecUser is under 10 KB). */
+#define HOOKCHK_MAX_STUB_DISTANCE 0x10000u
+
+static inline uint32_t hookchk_u32(uint32_t addr) {
+  return *(const uint32_t *)(uintptr_t)addr;
+}
+static inline uint16_t hookchk_u16(uint32_t addr) {
+  return *(const uint16_t *)(uintptr_t)addr;
+}
+
+/* import: address of this app's own import stub for one SceVideodecUser call (once the module is
+ * loaded it reads movw ip, #lo / movt ip, #hi / bx ip). Returns the address the syscall stub behind
+ * that call has been redirected to, or 0 when it is not redirected or anything looks unexpected. */
+static uint32_t hookchk_redirect_target(uint32_t import) {
+  if (import == 0 || (import & 3u) != 0)
+    return 0;
+  uint32_t movw = hookchk_u32(import);
+  uint32_t movt = hookchk_u32(import + 4);
+  if ((movw & 0xFFF0F000u) != 0xE300C000u || (movt & 0xFFF0F000u) != 0xE340C000u ||
+      hookchk_u32(import + 8) != 0xE12FFF1Cu)
+    return 0;
+  uint32_t wrapper = ((((movt >> 4) & 0xF000u) | (movt & 0x0FFFu)) << 16) |
+                     (((movw >> 4) & 0xF000u) | (movw & 0x0FFFu));
+  if ((wrapper & 1u) == 0)
+    return 0; /* the wrappers are Thumb code */
+  wrapper &= ~1u;
+  if (hookchk_u16(wrapper) != HOOKCHK_THUMB_PUSH_R3_LR ||
+      hookchk_u16(wrapper + 6) != HOOKCHK_THUMB_POP_R3_PC)
+    return 0;
+  /* blx <label>: 11110 S imm10H, 11 J1 0 J2 imm10L 0; the target is ARM code at
+   * Align(PC, 4) + SignExtend(S:I1:I2:imm10H:imm10L:00), with PC = this instruction + 4. */
+  uint32_t h1 = hookchk_u16(wrapper + 2);
+  uint32_t h2 = hookchk_u16(wrapper + 4);
+  if ((h1 & 0xF800u) != 0xF000u || (h2 & 0xD001u) != 0xC000u)
+    return 0;
+  uint32_t sign = (h1 >> 10) & 1u;
+  uint32_t i1 = (((h2 >> 13) & 1u) ^ sign) ^ 1u;
+  uint32_t i2 = (((h2 >> 11) & 1u) ^ sign) ^ 1u;
+  uint32_t offset = (i1 << 23) | (i2 << 22) | ((h1 & 0x03FFu) << 12) | ((h2 & 0x07FFu) << 1);
+  if (sign)
+    offset |= 0xFF000000u;
+  uint32_t stub = ((wrapper + 2 + 4) & ~3u) + offset;
+  uint32_t distance = stub > wrapper ? stub - wrapper : wrapper - stub;
+  if (distance > HOOKCHK_MAX_STUB_DISTANCE)
+    return 0;
+  if (hookchk_u32(stub) != HOOKCHK_ARM_LDR_PC_PC_M4)
+    return 0; /* the firmware's own stub (mov ip, #n / svc 0 / bx lr), or something unknown */
+  return hookchk_u32(stub + 4);
+}
+
+/* True when one of the public decoder calls this file makes is redirected by a hook in the shared
+ * SceAvcodecUser code (see above). Each redirected call is logged with where it now points. */
+static bool public_decoder_calls_redirected(void) {
+  static const struct {
+    void (*import)(void);
+    const char *name;
+  } calls[] = {
+      {(void (*)(void))sceVideodecQueryMemSize, "sceVideodecQueryMemSize"},
+      {(void (*)(void))sceVideodecInitLibraryWithUnmapMem, "sceVideodecInitLibraryWithUnmapMem"},
+      {(void (*)(void))sceAvcdecQueryDecoderMemSize, "sceAvcdecQueryDecoderMemSize"},
+      {(void (*)(void))sceAvcdecCreateDecoder, "sceAvcdecCreateDecoder"},
+      {(void (*)(void))sceAvcdecDecode, "sceAvcdecDecode"},
+  };
+  bool redirected = false;
+  for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+    uint32_t target = hookchk_redirect_target((uint32_t)(uintptr_t)calls[i].import);
+    if (target == 0)
+      continue;
+    redirected = true;
+    LOGE("DECODE/HOOKCHK %s is redirected to 0x%08x by a hook in SceAvcodecUser", calls[i].name,
+         (unsigned int)target);
+  }
+  /* One line per stream start for a test log: what this app's first import stub holds. */
+  const uint32_t *first = (const uint32_t *)(uintptr_t)calls[0].import;
+  LOGD("DECODE/HOOKCHK import stub %08x %08x %08x redirected=%d", (unsigned int)first[0],
+       (unsigned int)first[1], (unsigned int)first[2], redirected ? 1 : 0);
+  return redirected;
+}
+
 SceAvcdecAu au = {0};
 SceAvcdecArrayPicture array_picture = {0};
 struct SceAvcdecPicture picture = {0};
@@ -1093,7 +1189,17 @@ static int video_setup_avc_lib(int width, int height, SceVideodecCtrl *libCtrl,
 
   /* The size decides the entry points and the reference count (video_geometry.h). Only 720p and
    * 1080p have their SPS rewritten down to that count; 540p is never touched. */
-  const VideoDecoderPlan plan = video_geometry_decoder_plan(width, height);
+  VideoDecoderPlan plan = video_geometry_decoder_plan(width, height);
+  /* Mitigation, see public_decoder_calls_redirected(): the public calls would jump into another
+   * app's leftover hook, so this session takes the Internal entry points (as 1080p always does).
+   * The reference count for the size is kept. */
+  if (!plan.use_internal && public_decoder_calls_redirected()) {
+    LOGE(
+        "DECODE/HOOKCHK public decoder calls are hooked by another app's plugin (reAvPlayer "
+        "does this): using the Internal entry points for this %dx%d session, refs=%d",
+        width, height, plan.ref_frames);
+    plan.use_internal = 1;
+  }
   decoder_internal = plan.use_internal != 0;
   sps_rewrite_target_refs = width > (int)VIDEO_GEOMETRY_SCREEN_W ? plan.ref_frames : 0;
   /* Internal output: opaque alpha, as VitaIPTV sets for RGBA. Public path: the zero it always had.
