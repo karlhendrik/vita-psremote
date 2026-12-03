@@ -2,6 +2,11 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "VitaRPS5")
 set(VITA_TITLEID  "VRPS50001")  # VitaRPS5 unique ID (changed from CHIAKI001 to force LiveArea refresh)
+# vita-psremote: installs as its own bubble, "PS Remote Play", next to upstream VitaRPS5. The
+# target and file names keep VITA_APP_NAME; only the title id, the bubble's title and its art
+# change. Settings and pairing stay in ux0:data/vita-chiaki/, shared with VitaRPS5.
+set(VITA_TITLEID  "KARL00006")
+set(PSREMOTE_TITLE "PS Remote Play")
 # NN.NN app version for param.sfo. tools/build.sh always passes -DVITA_VERSION;
 # the default only applies to a bare cmake run.
 if(NOT VITA_VERSION)
@@ -320,11 +325,11 @@ if(CHIAKI_IS_VITA)
 
     vita_create_vpk(${VITA_APP_NAME}.vpk ${VITA_TITLEID} ${VITA_APP_NAME}.self
         VERSION ${VITA_VERSION}
-        NAME ${VITA_APP_NAME}
-        # Livearea stuff
-        FILE res/icon0.png sce_sys/icon0.png
-        FILE res/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
-        FILE res/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
+        NAME "${PSREMOTE_TITLE}"
+        # Livearea stuff (vita-psremote art: res/psremote/)
+        FILE res/psremote/icon0.png sce_sys/icon0.png
+        FILE res/psremote/bg.png sce_sys/livearea/contents/bg.png
+        FILE res/psremote/startup.png sce_sys/livearea/contents/startup.png
         FILE res/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
         # Textures, other assets
         FILE res/assets/ps4.png assets/ps4.png
