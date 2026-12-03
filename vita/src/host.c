@@ -23,6 +23,8 @@
 #include <stdio.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/io/stat.h>
+#include <psp2/io/fcntl.h>
+#include "button_map_file.h"
 #include <chiaki/base64.h>
 #include <chiaki/session.h>
 #include <time.h>
@@ -212,6 +214,33 @@ uint32_t host_default_video_profile(ChiakiConnectVideoProfile *profile, bool psn
   uint32_t uncapped = 0;
   profile->bitrate = latency_policy_start_kbps(context.config.latency_mode, psn_remote, &uncapped);
   return uncapped;
+}
+
+/* Local (PS Remote Play fork): ux0:data/vita-chiaki/buttons.txt overrides the controller preset
+ * (button_map_file.h). Written from the template when missing. Runs once per stream start, on the
+ * thread that starts the stream, before the input thread exists. */
+static void host_apply_button_map_file(VitakiCtrlMapInfo *vcmi) {
+  static const char *path = "ux0:data/vita-chiaki/buttons.txt";
+  static char buf[4096];
+  SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+  if (fd < 0) {
+    fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd >= 0) {
+      sceIoWrite(fd, BUTTON_MAP_FILE_TEMPLATE, strlen(BUTTON_MAP_FILE_TEMPLATE));
+      sceIoClose(fd);
+      LOGD("INPUT/BUTTONMAP wrote template %s", path);
+    }
+    fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0)
+      return;
+  }
+  int n = sceIoRead(fd, buf, sizeof(buf));
+  sceIoClose(fd);
+  if (n <= 0)
+    return;
+  ButtonMapFileResult r = button_map_file_apply(vcmi, buf, (size_t)n);
+  LOGD("INPUT/BUTTONMAP %s applied=%d bad_lines=%d first_bad_line=%d",
+       r.enabled ? "on" : "off (enabled = no)", r.applied, r.bad_lines, r.first_bad_line);
 }
 
 int host_stream(VitaChiakiHost *host) {
@@ -485,6 +514,7 @@ int host_stream(VitaChiakiHost *host) {
     context.discovery_resume_after_stream = true;
   }
   init_controller_map(&(context.stream.vcmi), context.config.controller_map_id);
+  host_apply_button_map_file(&context.stream.vcmi);
   // Mark session as initialized - MUST use mutex
   chiaki_mutex_lock(&context.stream.finalization_mutex);
   context.stream.session_init = true;

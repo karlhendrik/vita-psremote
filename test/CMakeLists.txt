@@ -564,6 +564,17 @@ target_include_directories(rear_touch_filter_tests PRIVATE
 
 add_test(NAME vitarps5_rear_touch_filter_tests COMMAND rear_touch_filter_tests)
 
+# button_map_file_tests.c has its own main() and tests ux0:data/vita-chiaki/buttons.txt parsing
+# (PS Remote Play fork). The native command is at the top of the file.
+add_executable(button_map_file_tests button_map_file_tests.c ../vita/src/button_map_file.c)
+
+target_include_directories(button_map_file_tests PRIVATE
+    ${VITARPS5_ROOT}/vita/include
+    ${VITARPS5_ROOT}/lib/include
+)
+
+add_test(NAME vitarps5_button_map_file_tests COMMAND button_map_file_tests)
+
 # motion_frame_tests.c has its own main() and tests the Vita -> DualSense motion axis conversion
 # (GH #455). Cross-compiled but never run by ./tools/build.sh test; the native command is at the
 # top of the file.
