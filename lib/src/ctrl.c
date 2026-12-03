@@ -24,6 +24,7 @@
 #include <sys/socket.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #endif
 
 #define SESSION_OSTYPE "Win10.0.0"
@@ -1105,6 +1106,15 @@ static ChiakiErrorCode ctrl_connect(ChiakiCtrl *ctrl)
 		err = chiaki_socket_set_nonblock(sock, true);
 		if(err != CHIAKI_ERR_SUCCESS)
 			CHIAKI_LOGE(session->log, "Failed to set ctrl socket to non-blocking: %s", chiaki_error_string(err));
+
+		// Local change: send ctrl messages at once instead of waiting for Nagle to batch them
+		// with the next one (heartbeats, mic and keyboard messages). Video, audio and input go
+		// over Takion (UDP), so this does not change stream latency.
+		{
+			int nodelay = 1;
+			if(setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (const void *)&nodelay, sizeof(nodelay)) < 0)
+				CHIAKI_LOGW(session->log, "Failed to set TCP_NODELAY on ctrl socket");
+		}
 
 		chiaki_mutex_unlock(&ctrl->notif_mutex);
 		err = chiaki_stop_pipe_connect(&ctrl->notif_pipe, sock, sa, addr->ai_addrlen);
