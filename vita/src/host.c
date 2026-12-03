@@ -395,6 +395,10 @@ int host_stream(VitaChiakiHost *host) {
   chiaki_connect_info.send_actual_start_bitrate = context.config.send_actual_start_bitrate;
   chiaki_connect_info.submit_on_missing_ref = context.config.submit_on_missing_ref;
   chiaki_connect_info.ps5 = chiaki_target_is_ps5(host->target);
+  /* Local change: tell a PS5 this client is a DualSense. PS5 games that refuse
+   * other controllers then start. The Vita has no haptics or adaptive triggers;
+   * with no haptics sink set, the library drops that data. */
+  chiaki_connect_info.enable_dualsense = chiaki_connect_info.ps5;
 #if CHIAKI_CAN_USE_HOLEPUNCH
   if (psn_remote) {
     const char *account_id_b64 = config_psn_account_id_in_use(&context.config, NULL);
