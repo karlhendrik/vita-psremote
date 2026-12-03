@@ -1,0 +1,71 @@
+name: PS Remote Play release
+
+# Push a tag like v4.2.2-psremote.1 to build the VPK and attach it to a GitHub release.
+on:
+  push:
+    tags:
+      - 'v*-psremote.*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Submodules the Vita build needs
+        run: |
+          git submodule update --init --depth 1 \
+            third-party/nanopb third-party/jerasure third-party/gf-complete \
+            third-party/curl vita/third_party/tomlc99
+
+      - name: Upstream version this build is based on
+        id: ver
+        run: |
+          git fetch --quiet https://github.com/mauricio-gg/vitaki-vitarps5.git 'refs/tags/*:refs/tags/*' || true
+          base=$(git tag --merged HEAD --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+          echo "version=${base#v}" >> "$GITHUB_OUTPUT"
+          echo "Upstream base: $base"
+
+      - name: Build VPK in Docker
+        env:
+          VITARPS5_RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: ./tools/build.sh --env prod
+
+      - name: Name the VPK
+        id: vpk
+        run: |
+          name="PSRemotePlay-${GITHUB_REF_NAME}.vpk"
+          [ "${GITHUB_REF_TYPE}" = tag ] || name="PSRemotePlay-${GITHUB_SHA::7}.vpk"
+          cp build/vitarps5.vpk "$name"
+          unzip -p "$name" eboot.bin > eboot.bin
+          sha256sum "$name" eboot.bin | tee SHA256SUMS.txt
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.vpk.outputs.name }}
+          path: |
+            ${{ steps.vpk.outputs.name }}
+            eboot.bin
+            SHA256SUMS.txt
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: PS Remote Play ${{ github.ref_name }}
+          files: |
+            ${{ steps.vpk.outputs.name }}
+            eboot.bin
+            SHA256SUMS.txt
+          body: |
+            VitaRPS5 ${{ steps.ver.outputs.version }} with the PS Remote Play changes (see README).
+            Fresh install: the VPK (title id KARL00006). Update of an installed copy: replace
+            ux0:app/KARL00006/eboot.bin with the eboot.bin attached here.

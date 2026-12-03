@@ -1,3 +1,9 @@
+> **This is vita-psremote, a personal fork of [VitaRPS5](https://github.com/mauricio-gg/vitaki-vitarps5).**
+> It builds the same app as "PS Remote Play" (title id KARL00006) with a few extra fixes, a
+> "Wake only" option and auto-connect on start. What differs, how to build and how to update to a
+> new upstream release: [PSREMOTE.md](PSREMOTE.md). Unofficial; not affiliated with Sony.
+> Everything below is upstream's README.
+
 <div align="center">
   <img src="vita/res/icon0.png" alt="VitaRPS5" width="150"/>
 
