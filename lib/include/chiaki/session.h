@@ -84,6 +84,7 @@ typedef struct chiaki_connect_info_t
 	bool video_profile_auto_downgrade; // Downgrade video_profile if server does not seem to support it.
 	bool send_actual_start_bitrate; // When true, send requested bitrate via RP-StartBitrate
 	bool submit_on_missing_ref; // GH #251: submit missing-ref P-frames to the decoder instead of dropping them
+	bool fast_drop_report; // re-report frames dropped for a missing reference after 50 ms instead of 500 ms
 	bool enable_keyboard;
 	bool enable_dualsense;
 #if CHIAKI_CAN_USE_HOLEPUNCH
@@ -217,6 +218,7 @@ typedef struct chiaki_session_t
 		bool video_profile_auto_downgrade;
 		bool send_actual_start_bitrate;
 		bool submit_on_missing_ref;
+		bool fast_drop_report;
 		bool enable_keyboard;
 		bool enable_dualsense;
 		uint8_t psn_account_id[CHIAKI_PSN_ACCOUNT_ID_SIZE];

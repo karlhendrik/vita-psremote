@@ -22,6 +22,7 @@
 #include "string.h"
 #include <stdio.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/io/stat.h>
 #include <chiaki/base64.h>
 #include <chiaki/session.h>
 #include <time.h>
@@ -394,6 +395,15 @@ int host_stream(VitaChiakiHost *host) {
   chiaki_connect_info.video_profile_auto_downgrade = true;
   chiaki_connect_info.send_actual_start_bitrate = context.config.send_actual_start_bitrate;
   chiaki_connect_info.submit_on_missing_ref = context.config.submit_on_missing_ref;
+  /* Local change: re-report frames dropped for a missing reference after 50 ms, so the console
+   * stops sending frames that depend on them (lib/src/videoreceiver.c, VIDEO_DROP_REPORT_COOLDOWN_MS).
+   * The file ux0:data/vita-chiaki/fastreport.off switches it off without a rebuild. */
+  {
+    SceIoStat fr_off;
+    chiaki_connect_info.fast_drop_report =
+        sceIoGetstat("ux0:data/vita-chiaki/fastreport.off", &fr_off) < 0;
+    LOGD("PIPE/FASTREPORT %s", chiaki_connect_info.fast_drop_report ? "on" : "off (fastreport.off present)");
+  }
   chiaki_connect_info.ps5 = chiaki_target_is_ps5(host->target);
   /* Local change: tell a PS5 this client is a DualSense. PS5 games that refuse
    * other controllers then start. The Vita has no haptics or adaptive triggers;

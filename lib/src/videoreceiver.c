@@ -46,6 +46,15 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 // steady-frame-rate growth alone. Kept above VIDEO_GAP_REPORT_FORCE_SPAN
 // (12) so it doesn't also fire on every initial force-spanned detection.
 #define VIDEO_CORRUPT_REPORT_GROWTH_BYPASS_SPAN 32
+// Local (PS Remote Play fork): cooldown for re-reporting frames this receiver
+// dropped itself (missing reference / cascade skip). The console does not know
+// about those drops until the corrupt range is re-sent, and every drop after
+// the first references the one before, so until then the whole stream is lost.
+// Session 884613177 (2026-12-03, 60 fps, 540p): 3 of 3 such cascades ended
+// 70-80 ms after the second, grown report, which the 500 ms cooldown above
+// held back for 0.5-1.0 s (34, 38 and 62 frames lost). 50 ms is three frames
+// at 60 fps and over ten network round trips (senkusha_rtt 4 ms).
+#define VIDEO_DROP_REPORT_COOLDOWN_MS 50
 #define IDR_REQUEST_COOLDOWN_MS 100
 #define IDR_REQUEST_TIMEOUT_MS 1000
 #define CASCADE_SKIP_THRESHOLD 3
@@ -163,7 +172,7 @@ static uint32_t video_receiver_clamp_fps(unsigned int max_fps)
 //   start value will never be offered again) rather than routinely
 //   re-reported -- see the call sites in chiaki_video_receiver_av_packet()
 //   and chiaki_video_receiver_flush_frame() for why each needs this.
-static ChiakiVideoCorruptReportDisposition report_corrupt_frame_range(ChiakiVideoReceiver *video_receiver, ChiakiSeqNum16 start, ChiakiSeqNum16 end, const char *reason, uint64_t now_ms, bool bypass_cooldown)
+static ChiakiVideoCorruptReportDisposition report_corrupt_frame_range_cd(ChiakiVideoReceiver *video_receiver, ChiakiSeqNum16 start, ChiakiSeqNum16 end, const char *reason, uint64_t now_ms, bool bypass_cooldown, uint64_t cooldown_ms)
 {
 	uint32_t span = chiaki_seq16_span(start, end);
 	ChiakiVideoCorruptReportDisposition disposition = chiaki_video_corrupt_report_classify(
@@ -171,7 +180,7 @@ static ChiakiVideoCorruptReportDisposition report_corrupt_frame_range(ChiakiVide
 		(ChiakiSeqNum16)video_receiver->last_reported_corrupt_end,
 		video_receiver->last_reported_corrupt_at_ms,
 		start, end, now_ms, bypass_cooldown,
-		VIDEO_CORRUPT_REPORT_COOLDOWN_MS,
+		cooldown_ms,
 		VIDEO_CORRUPT_REPORT_GROWTH_BYPASS_SPAN,
 		VIDEO_SPAN_SANITY_MAX);
 	if(disposition != CHIAKI_VIDEO_CORRUPT_REPORT_EMIT)
@@ -198,6 +207,27 @@ static ChiakiVideoCorruptReportDisposition report_corrupt_frame_range(ChiakiVide
 	video_receiver->last_reported_corrupt_end = end;
 	video_receiver->last_reported_corrupt_at_ms = now_ms;
 	return CHIAKI_VIDEO_CORRUPT_REPORT_EMIT;
+}
+
+static ChiakiVideoCorruptReportDisposition report_corrupt_frame_range(ChiakiVideoReceiver *video_receiver, ChiakiSeqNum16 start, ChiakiSeqNum16 end, const char *reason, uint64_t now_ms, bool bypass_cooldown)
+{
+	return report_corrupt_frame_range_cd(video_receiver, start, end, reason, now_ms, bypass_cooldown,
+		VIDEO_CORRUPT_REPORT_COOLDOWN_MS);
+}
+
+// Report every frame since the last complete one, including the frame being
+// dropped now, with the short VIDEO_DROP_REPORT_COOLDOWN_MS. Called when this
+// receiver drops a frame whose reference it does not have.
+static void report_receiver_drop(ChiakiVideoReceiver *video_receiver, uint64_t now_ms)
+{
+	if(!video_receiver->session->connect_info.fast_drop_report)
+		return;
+	ChiakiSeqNum16 start = (ChiakiSeqNum16)(video_receiver->frame_index_prev_complete + 1);
+	ChiakiSeqNum16 end = (ChiakiSeqNum16)video_receiver->frame_index_cur;
+	if(chiaki_seq_num_16_gt(start, end))
+		return;
+	report_corrupt_frame_range_cd(video_receiver, start, end, "dropped", now_ms, false,
+		VIDEO_DROP_REPORT_COOLDOWN_MS);
 }
 
 static void flush_pending_gap_report(ChiakiVideoReceiver *video_receiver, uint64_t now_ms, bool force)
@@ -667,6 +697,7 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 
 		uint64_t idr_now_ms = chiaki_time_now_monotonic_ms();
 		video_receiver_maybe_request_idr(video_receiver, idr_now_ms, "cascade_skip");
+		report_receiver_drop(video_receiver, idr_now_ms);
 
 		// Advance bookkeeping
 		video_receiver->frame_index_prev = video_receiver->frame_index_cur;
@@ -856,6 +887,7 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 						CHIAKI_LOGW(video_receiver->log, "Missing reference frame %d for decoding frame %d (cascade=%u)",
 							(int)ref_frame_index, (int)video_receiver->frame_index_cur,
 							video_receiver->consecutive_missing_ref);
+						report_receiver_drop(video_receiver, idr_now_ms);
 					}
 				}
 			}
