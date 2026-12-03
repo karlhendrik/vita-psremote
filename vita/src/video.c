@@ -1708,8 +1708,66 @@ static PullResult decoder_pull_picture(uint32_t frame_seq, uint64_t now_us, uint
 /* Performs the actual sceAvcdecDecode synchronously. Called only on the
  * dedicated decode thread (GH #188). buf must be a stable DECODE_SLOT_CAPACITY
  * allocation (not the borrowed frame_buf pointer from videoreceiver). */
+/* Local (2026-12-01): pacing for 60 fps streams. Measured on a PCH-1104 at 960x540, 60 fps: in
+ * choppy seconds the stream still arrives at 59-60 fps with 1-2 ms of jitter, but 10-16 pictures a
+ * second are decoded while the picture before is still waiting for the screen thread, so that one
+ * is overwritten unseen and the next refresh has nothing new (PIPE/FPS overwrites, PIPE/PRESENT
+ * misses). The decode thread now waits, before it starts the next decode, until the screen thread
+ * has taken the waiting picture, at most PACE_WAIT_MAX_US. That turns "two pictures in one refresh,
+ * none in the next" into one per refresh, for at most one refresh of extra delay on those pictures.
+ * The file ux0:data/vita-chiaki/pace.off switches it off without a rebuild. */
+#define PACE_WAIT_MAX_US 12000u
+#define PACE_POLL_US 500u
+static int pace_enabled = -1; /* -1 undecided, 0 off, 1 on; decided at the first decode */
+static uint32_t pace_waits = 0, pace_timeouts = 0, pace_wait_us_max = 0;
+static uint64_t pace_wait_us_sum = 0;
+static uint32_t pace_skips_backlog = 0;
+#define PACE_QUEUE_DEPTH() \
+  ((uint32_t)((decode_q_tail + DECODE_QUEUE_DEPTH - decode_q_head) % DECODE_QUEUE_DEPTH))
+
+static void pace_wait_for_claim(void) {
+  if (pace_enabled < 0) {
+    SceIoStat off;
+    pace_enabled = sceIoGetstat("ux0:data/vita-chiaki/pace.off", &off) < 0 ? 1 : 0;
+    LOGD("PIPE/PACE %s (wait_max_us=%u)", pace_enabled ? "on" : "off (pace.off present)",
+         (unsigned)PACE_WAIT_MAX_US);
+  }
+  /* Never wait while another access unit is already queued behind this one: after a network gap
+   * the stream arrives in a burst, and waiting then let the 4-deep decode queue overflow (58
+   * "decode queue full, dropping oldest frame" in one second, measured 2026-12-01). With a
+   * backlog the decode thread runs flat out, as it did before pacing. The access unit being
+   * decoded stays in the queue until its decode is done (the head index is advanced afterwards),
+   * so "another one queued" is a depth above 1; testing for above 0 switched pacing off entirely
+   * (seen in the first session of that build). The unlocked read of the two indices is a
+   * heuristic only. */
+  if (!pace_enabled || !active_video_thread || !frame_ready_for_display || PACE_QUEUE_DEPTH() > 1) {
+    if (pace_enabled > 0 && frame_ready_for_display && PACE_QUEUE_DEPTH() > 1)
+      pace_skips_backlog++;
+    return;
+  }
+  uint64_t t0 = sceKernelGetProcessTimeWide();
+  uint32_t waited = 0;
+  while (frame_ready_for_display && active_video_thread && waited < PACE_WAIT_MAX_US &&
+         PACE_QUEUE_DEPTH() <= 1) {
+    sceKernelDelayThread(PACE_POLL_US);
+    waited = (uint32_t)(sceKernelGetProcessTimeWide() - t0);
+  }
+  pace_waits++;
+  pace_wait_us_sum += waited;
+  if (frame_ready_for_display)
+    pace_timeouts++;
+  if (waited > pace_wait_us_max)
+    pace_wait_us_max = waited;
+  if (pace_waits % 600 == 0) {
+    LOGD("PIPE/PACE waits=%u timeouts=%u wait_avg_us=%u wait_max_us=%u backlog_skips=%u",
+         (unsigned)pace_waits, (unsigned)pace_timeouts, (unsigned)(pace_wait_us_sum / pace_waits),
+         (unsigned)pace_wait_us_max, (unsigned)pace_skips_backlog);
+  }
+}
+
 static int decode_frame_now(uint8_t *buf, size_t buf_size, bool frame_corrupt,
                             uint64_t frame_first_packet_ms, uint32_t frame_seq) {
+  pace_wait_for_claim();
   chiaki_mutex_lock(&mtx);
 
   /* The Internal decoder gets the same cap (wiliwili's ffmpeg.patch calls this on a decoder made
