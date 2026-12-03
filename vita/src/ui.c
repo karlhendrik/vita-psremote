@@ -39,6 +39,8 @@
 #include <psp2/registrymgr.h>
 #include <psp2/ime_dialog.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/appmgr.h>
+#include <psp2/io/fcntl.h>
 #include <psp2/kernel/threadmgr.h>
 #include <chiaki/base64.h>
 
@@ -69,6 +71,7 @@
 #include "ui/ui_result_popup.h"
 #include "ui/ui_input.h"
 #include "ui/ui_state.h"
+#include "ui/ui_screens.h"
 #include "ui/ui_components.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_controller_diagram.h"
@@ -674,8 +677,79 @@ void init_ui() {
  * This function never returns - it runs for the lifetime of the application.
  * Streaming mode bypasses all rendering to minimize latency.
  */
+/* ---- Local change: connect by itself when started as the "Remote Play" copy ----
+ * The same program is installed twice. Under its own title id (VRPS50001) it behaves as
+ * always. Under any other title id it presses Confirm on the paired console for the user, once,
+ * as soon as Home takes input: ui_screens_connect_host() then wakes a console in rest mode or
+ * connects, exactly as a press would. Holding L or Circle while Home appears cancels it. It
+ * gives up after 25 s without a paired console in sight, and never fires a second time.
+ *
+ * ux0:data/vita-chiaki/autoconnect.txt picks what happens instead (first word): "off" does
+ * nothing, "wake" only sends the wake packet to the paired console and stays on Home (the old
+ * PS5 Wake app's job). Absent, empty or anything else: connect, as above. */
+#define AUTOCONNECT_WINDOW_US (25ULL * 1000ULL * 1000ULL)
+#define AUTOCONNECT_MODE_PATH "ux0:data/vita-chiaki/autoconnect.txt"
+static bool s_autoconnect_pending = false;
+static bool s_autoconnect_wake_only = false;
+static uint64_t s_autoconnect_since_us = 0;
+
+/* First word of AUTOCONNECT_MODE_PATH, lower-cased, into @out; empty when the file is absent. */
+static void autoconnect_read_mode(char *out, size_t out_size) {
+  out[0] = '\0';
+  SceUID fd = sceIoOpen(AUTOCONNECT_MODE_PATH, SCE_O_RDONLY, 0);
+  if (fd < 0)
+    return;
+  char buf[32];
+  int n = sceIoRead(fd, buf, sizeof(buf) - 1);
+  sceIoClose(fd);
+  if (n <= 0)
+    return;
+  buf[n] = '\0';
+  size_t j = 0;
+  for (int i = 0; i < n && j + 1 < out_size; i++) {
+    char c = buf[i];
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+      if (j)
+        break;
+      continue;
+    }
+    out[j++] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+  }
+  out[j] = '\0';
+}
+
+static void autoconnect_arm(void) {
+  char tid[16];
+  memset(tid, 0, sizeof(tid));
+  if (sceAppMgrAppParamGetString(0, 12, tid, sizeof(tid)) < 0)
+    return;
+  if (strncmp(tid, "VRPS50001", 9) == 0)
+    return;
+  char mode[16];
+  autoconnect_read_mode(mode, sizeof(mode));
+  if (strcmp(mode, "off") == 0) {
+    LOGD("Auto-connect off (autoconnect.txt says off)");
+    return;
+  }
+  s_autoconnect_wake_only = strcmp(mode, "wake") == 0;
+  s_autoconnect_pending = true;
+  s_autoconnect_since_us = 0;
+  LOGD("Auto-connect armed (title id %s, mode %s)", tid,
+       s_autoconnect_wake_only ? "wake only" : "connect");
+}
+
+static VitaChiakiHost *autoconnect_pick_host(void) {
+  for (int i = 0; i < MAX_CONTEXT_HOSTS; i++) {
+    VitaChiakiHost *h = context.hosts[i];
+    if (h && (h->type & REGISTERED) && (h->type & DISCOVERED) && h->discovery_state)
+      return h;
+  }
+  return NULL;
+}
+
 void draw_ui() {
   init_ui();
+  autoconnect_arm();
   SceCtrlData ctrl;
   memset(&ctrl, 0, sizeof(ctrl));
 
@@ -797,6 +871,39 @@ void draw_ui() {
     }
     context.ui_state.old_button_state = context.ui_state.button_state;
     context.ui_state.button_state = ctrl.buttons;
+
+    /* Local change: the one automatic Confirm of the "Remote Play" copy (see autoconnect_arm). */
+    if (s_autoconnect_pending && screen == UI_SCREEN_TYPE_MAIN) {
+      const uint64_t now_us = sceKernelGetProcessTimeWide();
+      if (ctrl.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_CIRCLE)) {
+        s_autoconnect_pending = false;
+        LOGD("Auto-connect cancelled by the user");
+      } else if (ui_splash_home_input_enabled()) {
+        if (!s_autoconnect_since_us)
+          s_autoconnect_since_us = now_us;
+        if (now_us - s_autoconnect_since_us > AUTOCONNECT_WINDOW_US) {
+          s_autoconnect_pending = false;
+          LOGD("Auto-connect gave up: no paired console seen");
+        } else if (!context.stream.session_init && !ui_state_connection_thread_active()) {
+          VitaChiakiHost *auto_host = autoconnect_pick_host();
+          if (auto_host && s_autoconnect_wake_only) {
+            s_autoconnect_pending = false;
+            const bool standby =
+                auto_host->discovery_state_snapshot == CHIAKI_DISCOVERY_HOST_STATE_STANDBY;
+            const bool sent = host_wakeup(auto_host) == 0;
+            LOGD("Auto-connect (wake only): console %s, wake packet %s",
+                 standby ? "in rest mode" : "already on", sent ? "sent" : "failed");
+            ui_toast_show(sent ? "Wake signal sent" : "Wake signal failed",
+                          sent ? UI_TOAST_OK : UI_TOAST_ERR);
+          } else if (auto_host) {
+            s_autoconnect_pending = false;
+            context.stream.force_psn_holepunch = false;
+            LOGD("Auto-connect: confirming on the paired console");
+            screen = ui_screens_connect_host(auto_host);
+          }
+        }
+      }
+    }
     *button_block_mask &= context.ui_state.button_state;
     /* Home takes no input until the splash says so (D + 0.70 s). Blocking on every frame until
      * then means a button or finger still held at that moment, for example from skipping the
