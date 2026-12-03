@@ -3,6 +3,7 @@
 #include <stdbool.h>
 
 #include "debug_tools.h"
+#include "rear_touch_filter.h"
 
 // Input sampling thread priority. Lower priority number = higher scheduling
 // priority on Vita, so 96 is below decode/audio/recv (64) and the feedback
@@ -11,6 +12,10 @@
 #define VITA_INPUT_THREAD_PRIORITY 96
 
 void *host_input_thread_func(void *user);
+
+/* Local (PS Remote Play fork): rear-touch filter counters of the current input thread, copied each
+ * poll; read by the session summary when a stream ends. */
+extern RearTouchStats host_input_rear_stats;
 void host_request_stream_stop_from_input(const char *reason);
 
 /* GH #275: ends the live session as a user stop would, marked as a resync so host_quit.c

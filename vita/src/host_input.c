@@ -6,6 +6,7 @@
 #include "mic.h"
 #include "mic_touch.h"
 #include "motion_frame.h"
+#include "rear_touch_filter.h"
 #include "touchpad_gesture.h"
 #include "ui/ui_mic.h"
 
@@ -14,6 +15,7 @@
 #include <psp2/touch.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/io/fcntl.h>
 
 #include <chiaki/orientation.h>
 
@@ -421,6 +423,23 @@ static void debug_publish_input_snapshot(const ChiakiControllerState *sent,
 }
 #endif
 
+/* Local (PS Remote Play fork): settings for the rear-touch misclick filter, read once when the
+ * input thread starts (before the poll loop, never inside it). */
+static RearTouchFilterConfig rear_touch_filter_load_config(void) {
+  RearTouchFilterConfig cfg = rear_touch_filter_default_config();
+  SceUID fd = sceIoOpen("ux0:data/vita-chiaki/rear_touch.txt", SCE_O_RDONLY, 0);
+  if (fd >= 0) {
+    char buf[512];
+    int n = sceIoRead(fd, buf, sizeof(buf));
+    sceIoClose(fd);
+    if (n > 0)
+      rear_touch_filter_parse(&cfg, buf, (size_t)n);
+  }
+  return cfg;
+}
+
+RearTouchStats host_input_rear_stats;
+
 void *host_input_thread_func(void *user) {
   sceKernelChangeThreadPriority(SCE_KERNEL_THREAD_ID_SELF, VITA_INPUT_THREAD_PRIORITY);
   sceKernelChangeThreadCpuAffinityMask(SCE_KERNEL_THREAD_ID_SELF, 0);
@@ -459,12 +478,29 @@ void *host_input_thread_func(void *user) {
 #endif
   int TOUCH_MAX_WIDTH = 1919;
   int TOUCH_MAX_HEIGHT = 1087;
-  int TOUCH_MAX_WIDTH_BY_2 = TOUCH_MAX_WIDTH / 2;
-  int TOUCH_MAX_HEIGHT_BY_2 = TOUCH_MAX_HEIGHT / 2;
   TouchpadGesture touchpad_gesture;
   touchpad_gesture_init(&touchpad_gesture);
   FrontTouchZones front_touch_zones;
   front_touch_zone_init(&front_touch_zones);
+  /* The rear panel reports y from about 108 to 889, not 0..1087: use its real active area so
+   * the three grid rows are equal thirds of what a finger can reach. */
+  int rear_min_x = 0, rear_min_y = 0, rear_max_x = TOUCH_MAX_WIDTH, rear_max_y = TOUCH_MAX_HEIGHT;
+  {
+    SceTouchPanelInfo rear_info;
+    if (sceTouchGetPanelInfo(SCE_TOUCH_PORT_BACK, &rear_info) >= 0 &&
+        rear_info.maxAaX > rear_info.minAaX && rear_info.maxAaY > rear_info.minAaY) {
+      rear_min_x = rear_info.minAaX;
+      rear_min_y = rear_info.minAaY;
+      rear_max_x = rear_info.maxAaX;
+      rear_max_y = rear_info.maxAaY;
+    }
+  }
+  RearTouchFilterConfig rear_cfg = rear_touch_filter_load_config();
+  RearTouchFilter rear_filter;
+  rear_touch_filter_init(&rear_filter, &rear_cfg, rear_min_x, rear_min_y, rear_max_x, rear_max_y);
+  LOGD("INPUT/REARFILTER %s hold_ms=%d edge_px=%d center_px=%d travel_px=%d area=%d,%d-%d,%d",
+       rear_cfg.enabled ? "on" : "off", rear_cfg.hold_ms, rear_cfg.edge_px, rear_cfg.center_px,
+       rear_cfg.travel_px, rear_min_x, rear_min_y, rear_max_x, rear_max_y);
   for (int slot_i = 0; slot_i < CHIAKI_CONTROLLER_TOUCHES_MAX; slot_i++)
     mapped_touch_slots[slot_i].chiaki_touch_id = -1;
 
@@ -605,25 +641,33 @@ void *host_input_thread_func(void *user) {
       bool reartouch_left = false;
       bool mapped_touch_seen[CHIAKI_CONTROLLER_TOUCHES_MAX] = {false};
 
+      rear_touch_filter_begin(&rear_filter);
       for (int touch_i = 0; touch_i < touch[SCE_TOUCH_PORT_BACK].reportNum; touch_i++) {
-        int x = touch[SCE_TOUCH_PORT_BACK].report[touch_i].x;
-        int y = touch[SCE_TOUCH_PORT_BACK].report[touch_i].y;
+        int raw_x = touch[SCE_TOUCH_PORT_BACK].report[touch_i].x;
+        int raw_y = touch[SCE_TOUCH_PORT_BACK].report[touch_i].y;
+        trace_rear_sig |= 0x80000000u;
+        if (trace_rear_x < 0) {
+          trace_rear_x = raw_x;
+          trace_rear_y = raw_y;
+        }
+        /* Local (PS Remote Play fork): resting fingers, brushes and drift never press anything;
+         * a counted touch acts where it started (rear_touch_filter.h). */
+        int x, y;
+        if (!rear_touch_filter_judge(&rear_filter, touch[SCE_TOUCH_PORT_BACK].report[touch_i].id,
+                                     raw_x, raw_y, start_time_us, &x, &y))
+          continue;
 
         stream->controller_state.buttons |= vcmi.in_out_btn[VITAKI_CTRL_IN_REARTOUCH_ANY];
 
-        if (x > TOUCH_MAX_WIDTH_BY_2) {
+        const int rear_mid_x = (rear_min_x + rear_max_x) / 2;
+        if (x > rear_mid_x) {
           reartouch_right = true;
-        } else if (x < TOUCH_MAX_WIDTH_BY_2) {
+        } else if (x < rear_mid_x) {
           reartouch_left = true;
         }
 
-        VitakiCtrlIn grid_input =
-            rear_grid_input_from_touch(x, y, TOUCH_MAX_WIDTH, TOUCH_MAX_HEIGHT);
-        trace_rear_sig |= 0x80000000u;
-        if (trace_rear_x < 0) {
-          trace_rear_x = x;
-          trace_rear_y = y;
-        }
+        VitakiCtrlIn grid_input = rear_grid_input_from_touch(
+            x - rear_min_x, y - rear_min_y, rear_max_x - rear_min_x + 1, rear_max_y - rear_min_y + 1);
         if (grid_input >= VITAKI_CTRL_IN_REARTOUCH_GRID_START &&
             grid_input < VITAKI_CTRL_IN_REARTOUCH_GRID_END)
           trace_rear_sig |= 1u << (grid_input - VITAKI_CTRL_IN_REARTOUCH_GRID_START);
@@ -639,6 +683,8 @@ void *host_input_thread_func(void *user) {
         }
       }
 
+      rear_touch_filter_end(&rear_filter);
+      host_input_rear_stats = rear_filter.stats;
       uint32_t trace_rear_btn = stream->controller_state.buttons & ~trace_btn_before_rear;
       int trace_rear_l2 = stream->controller_state.l2_state, trace_rear_r2 = stream->controller_state.r2_state;
 #if VITARPS5_DEBUG_TOOLS

@@ -554,6 +554,16 @@ target_include_directories(front_touch_zone_tests PRIVATE
 
 add_test(NAME vitarps5_front_touch_zone_tests COMMAND front_touch_zone_tests)
 
+# rear_touch_filter_tests.c has its own main() and tests the rear-touch misclick filter (PS Remote
+# Play fork). The native command is at the top of the file.
+add_executable(rear_touch_filter_tests rear_touch_filter_tests.c ../vita/src/rear_touch_filter.c)
+
+target_include_directories(rear_touch_filter_tests PRIVATE
+    ${VITARPS5_ROOT}/vita/include
+)
+
+add_test(NAME vitarps5_rear_touch_filter_tests COMMAND rear_touch_filter_tests)
+
 # motion_frame_tests.c has its own main() and tests the Vita -> DualSense motion axis conversion
 # (GH #455). Cross-compiled but never run by ./tools/build.sh test; the native command is at the
 # top of the file.
