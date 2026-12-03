@@ -35,6 +35,7 @@ add_executable(${VITA_APP_NAME}.elf
     src/front_touch_zone.c
     src/rear_touch_filter.c
     src/button_map_file.c
+    src/session_summary.c
     src/touchpad_gesture.c
     src/motion_frame.c
     src/host_disconnect.c

@@ -575,6 +575,16 @@ target_include_directories(button_map_file_tests PRIVATE
 
 add_test(NAME vitarps5_button_map_file_tests COMMAND button_map_file_tests)
 
+# session_summary_tests.c has its own main() and tests the one-line-per-stream summary written to
+# ux0:data/vita-chiaki/sessions.log (PS Remote Play fork). The native command is at the top.
+add_executable(session_summary_tests session_summary_tests.c ../vita/src/session_summary.c)
+
+target_include_directories(session_summary_tests PRIVATE
+    ${VITARPS5_ROOT}/vita/include
+)
+
+add_test(NAME vitarps5_session_summary_tests COMMAND session_summary_tests)
+
 # motion_frame_tests.c has its own main() and tests the Vita -> DualSense motion axis conversion
 # (GH #455). Cross-compiled but never run by ./tools/build.sh test; the native command is at the
 # top of the file.

@@ -6,12 +6,18 @@
 #include "audio.h"
 #include "video.h"
 #include "sps_probe.h"
+#include "session_summary.h"
+#include "host_input.h"
+#include "version.h"
 
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/net/netctl.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 
 #define AV_DIAG_LOG_INTERVAL_US (5 * 1000 * 1000ULL)
 #define AV_DIAG_STALE_SNAPSHOT_WARN_STREAK 5
@@ -150,7 +156,74 @@ static void reduce_display_stage_ring(uint32_t *samples, uint32_t *count, uint32
   *dropped_count = 0;
 }
 
+/* Local (PS Remote Play fork): per-stream summary (session_summary.h). */
+static SessionSummary session_summary;
+static char session_summary_line[640];
+static volatile int session_summary_writer_busy = 0;
+
+static int session_summary_writer(SceSize args, void *argp) {
+  (void)args;
+  (void)argp;
+  sceIoMkdir("ux0:data", 0777);
+  sceIoMkdir("ux0:data/vita-chiaki", 0777);
+  SceUID fd = sceIoOpen("ux0:data/vita-chiaki/sessions.log",
+                        SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
+  if (fd >= 0) {
+    sceIoWrite(fd, session_summary_line, strlen(session_summary_line));
+    sceIoClose(fd);
+  }
+  session_summary_writer_busy = 0;
+  return sceKernelExitDeleteThread(0);
+}
+
+void host_metrics_write_session_summary(void) {
+  if (session_summary.seconds == 0 || session_summary_writer_busy)
+    return;
+  char when[32] = "-";
+  time_t now = time(NULL);
+  struct tm *tm_utc = gmtime(&now);
+  if (tm_utc)
+    strftime(when, sizeof(when), "%Y-%m-%d %H:%MZ", tm_utc);
+  const __typeof__(context.stream.session.connect_info) *ci = &context.stream.session.connect_info;
+  RearTouchStats rear = host_input_rear_stats;
+  SessionSummaryEnd e = {
+      .freezes = context.stream.freeze_engaged_count,
+      .missing_ref = context.stream.av_diag.missing_ref_count,
+      .corrupt_bursts = context.stream.av_diag.corrupt_burst_count,
+      .fec_fail = context.stream.av_diag.fec_fail_count,
+      .decode_q_drops = vita_video_decode_queue_drops(),
+      .rear_touches = rear.touches,
+      .rear_pressed = rear.pressed,
+      .rear_edge = rear.dropped_edge,
+      .rear_center = rear.dropped_center,
+      .rear_short = rear.dropped_short,
+      .rear_travel = rear.dropped_travel,
+      .fast_report = ci->fast_drop_report,
+      .width = (int)ci->video_profile.width,
+      .height = (int)ci->video_profile.height,
+      .bitrate_kbps = ci->video_profile.bitrate,
+      .when = when,
+      .version = VITAKI_FORK_VERSION_STRING,
+  };
+  size_t line_len = session_summary_format(&session_summary, &e, session_summary_line,
+                                           sizeof(session_summary_line));
+  if (line_len == 0)
+    return;
+  session_summary_reset(&session_summary);
+  LOGD("SESSION/SUMMARY %.*s", (int)(line_len - 1), session_summary_line);
+  session_summary_writer_busy = 1;
+  SceUID tid = sceKernelCreateThread("SessionSummary", session_summary_writer, 191, 0x2000, 0, 0,
+                                     NULL);
+  if (tid < 0 || sceKernelStartThread(tid, 0, NULL) < 0) {
+    if (tid >= 0)
+      sceKernelDeleteThread(tid);
+    session_summary_writer_busy = 0;
+  }
+}
+
 void host_metrics_reset_stream(bool preserve_recovery_state) {
+  if (!preserve_recovery_state)
+    session_summary_reset(&session_summary);
   context.stream.measured_bitrate_mbps = 0.0f;
   context.stream.last_rtt_refresh_us = 0;
   // GH #258: always clear the suspend-detection anchor, even when preserve_recovery_state
@@ -1193,6 +1266,9 @@ void host_metrics_update_latency(void) {
       recv_probe_report(r, &audioout_last);
     }
     host_metrics_report_console(stream_connection);
+    session_summary_second(&session_summary, effective_target_fps, incoming_fps,
+                           context.stream.display_fps, context.stream.latency_p50_ms,
+                           context.stream.latency_p95_ms, context.stream.decode_max_us);
     LOGD(
         "PIPE/FPS gen=%u reconnect_gen=%u incoming=%u target=%u low_windows=%u "
         "post_reconnect_low=%u post_window_remaining_ms=%llu decode_avg_ms=%.1f decode_max_ms=%.1f "

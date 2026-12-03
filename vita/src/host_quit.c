@@ -303,6 +303,7 @@ void host_handle_quit_event(ChiakiEvent *event) {
     host_set_hint(context.active_host, RECOVERY_FAILED_MESSAGE, true, HINT_DURATION_ERROR_US);
   }
   context.stream.stop_requested = false;
+  host_metrics_write_session_summary();
   host_metrics_reset_stream(true);
   if (last_restart_handshake_fail_us &&
       now_us - last_restart_handshake_fail_us > RESTART_HANDSHAKE_REPEAT_WINDOW_US) {
