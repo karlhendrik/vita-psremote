@@ -60,6 +60,8 @@ int ui_console_option_rows(UiConsoleStatus status, bool both_routes, bool can_ch
   out[n++] = (UiConsoleOptionRow){
       status == UI_CONSOLE_STANDBY ? UI_CONSOLE_OPTION_WAKE_CONNECT : UI_CONSOLE_OPTION_CONNECT,
       cooldown};
+  if (status == UI_CONSOLE_STANDBY)
+    out[n++] = (UiConsoleOptionRow){UI_CONSOLE_OPTION_WAKE_ONLY, false};
   if (both_routes)
     out[n++] = (UiConsoleOptionRow){UI_CONSOLE_OPTION_CONNECT_VIA, cooldown};
   out[n++] = (UiConsoleOptionRow){UI_CONSOLE_OPTION_REPAIR, false};

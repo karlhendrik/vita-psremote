@@ -78,6 +78,7 @@ typedef enum ui_console_option_t {
   UI_CONSOLE_OPTION_CONNECT_VIA,
   UI_CONSOLE_OPTION_REPAIR,
   UI_CONSOLE_OPTION_CHANGE_ICON,
+  UI_CONSOLE_OPTION_WAKE_ONLY,  ///< Standby only: send the wake packet and stay on Home
 } UiConsoleOption;
 
 /** One row of the Options column. */
@@ -86,8 +87,9 @@ typedef struct ui_console_option_row_t {
   bool disabled;
 } UiConsoleOptionRow;
 
-/** Most rows ui_console_option_rows() returns (Connect, Connect via, Re-pair, Change icon). */
-#define UI_CONSOLE_OPTION_ROWS_MAX 4
+/** Most rows ui_console_option_rows() returns (Wake and connect, Wake only, Connect via, Re-pair,
+ * Change icon). */
+#define UI_CONSOLE_OPTION_ROWS_MAX 5
 
 /**
  * ui_console_option_rows() - The Options rows for a console, in order.
@@ -96,8 +98,8 @@ typedef struct ui_console_option_row_t {
  * @can_change_icon: Its icon can be stored (it has a MAC); only then is Change icon offered.
  * @out:         Receives the rows.
  *
- * Connect (Wake and connect for Standby), Connect via only with both routes, then Re-pair, then
- * Change icon when it can be stored. Cooldown disables Connect and Connect via. Only paired
+ * Connect (Wake and connect for Standby), Wake only for Standby, Connect via only with both
+ * routes, then Re-pair, then Change icon when it can be stored. Cooldown disables Connect and Connect via. Only paired
  * consoles are listed on Home, so there is no Options variant for an unpaired one.
  *
  * @return the number of rows

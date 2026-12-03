@@ -18,12 +18,17 @@
 #include "ui/ui_room_icons.h"
 #include "ui/ui_screens.h"
 #include "ui/ui_theme.h"
+#include "ui/ui_toast.h"
+#include "host.h"
 
 /* Copy (SPEC section 5) */
 static const char HINT_SELECT[] = "Select";
 static const char HINT_BACK[] = "Back";
 static const char OPTION_CONNECT[] = "Connect";
 static const char OPTION_WAKE_CONNECT[] = "Wake and connect";
+static const char OPTION_WAKE_ONLY[] = "Wake only";
+static const char WAKE_SENT[] = "Wake signal sent";
+static const char WAKE_FAILED[] = "Wake signal failed. Check pairing and network.";
 static const char OPTION_CONNECT_VIA[] = "Connect via";
 static const char OPTION_REPAIR[] = "Re-pair";
 static const char OPTION_CHANGE_ICON[] = "Change icon";
@@ -80,6 +85,7 @@ static const char *const OPTION_LABELS[] = {
     [UI_CONSOLE_OPTION_CONNECT_VIA] = OPTION_CONNECT_VIA,
     [UI_CONSOLE_OPTION_REPAIR] = OPTION_REPAIR,
     [UI_CONSOLE_OPTION_CHANGE_ICON] = OPTION_CHANGE_ICON,
+    [UI_CONSOLE_OPTION_WAKE_ONLY] = OPTION_WAKE_ONLY,
 };
 
 /* ============================================================================
@@ -332,6 +338,17 @@ static UIScreenType run_option(int id, const UiHomeOptionsTarget *target) {
     case UI_CONSOLE_OPTION_CHANGE_ICON:
       open_icon_popup(target->card);
       return UI_SCREEN_TYPE_MAIN;
+    case UI_CONSOLE_OPTION_WAKE_ONLY: {
+      /* The PS5 Wake app's one job: send the wake packet with the stored pairing and stay on
+       * Home. The console's card turns to Ready by itself once discovery sees it up. */
+      VitaChiakiHost *host = target->card->host;
+      const bool sent = host && host_wakeup(host) == 0;
+      LOGD("Options: Wake only for \"%s\": %s", host ? host->hostname : "?",
+           sent ? "sent" : "failed");
+      ui_options_column_close_now(&s_col);
+      ui_toast_show(sent ? WAKE_SENT : WAKE_FAILED, sent ? UI_TOAST_OK : UI_TOAST_ERR);
+      return UI_SCREEN_TYPE_MAIN;
+    }
     default:
       ui_options_column_close_now(&s_col);
       return s_connect(target->card->host, false);

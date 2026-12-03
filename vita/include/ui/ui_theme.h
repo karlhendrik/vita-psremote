@@ -467,8 +467,9 @@ typedef enum ui_face_t {
 #define UI_OPTS_DISABLED_PCT 45
 /** Opacity of the Home layers (top bar, categories, list, detail) while the column is open. */
 #define UI_OPTS_BEHIND_PCT 25
-/** Most rows the column holds (Connect, Connect via, Re-pair, and room for Change icon). */
-#define UI_OPTS_MAX_ROWS 4
+/** Most rows the column holds (Connect, Wake only, Connect via, Re-pair, and room for Change
+ * icon). */
+#define UI_OPTS_MAX_ROWS 5
 /** Bytes kept of the console name shown as the column's title. */
 #define UI_OPTS_NAME_MAX 64
 

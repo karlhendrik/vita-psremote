@@ -80,10 +80,11 @@ static void test_option_rows_follow_status_and_routes(void) {
   assert(rows[0].option == UI_CONSOLE_OPTION_CONNECT && !rows[0].disabled);
   assert(rows[1].option == UI_CONSOLE_OPTION_REPAIR);
 
-  assert(ui_console_option_rows(UI_CONSOLE_STANDBY, true, false, rows) == 3);
+  assert(ui_console_option_rows(UI_CONSOLE_STANDBY, true, false, rows) == 4);
   assert(rows[0].option == UI_CONSOLE_OPTION_WAKE_CONNECT);
-  assert(rows[1].option == UI_CONSOLE_OPTION_CONNECT_VIA && !rows[1].disabled);
-  assert(rows[2].option == UI_CONSOLE_OPTION_REPAIR);
+  assert(rows[1].option == UI_CONSOLE_OPTION_WAKE_ONLY && !rows[1].disabled);
+  assert(rows[2].option == UI_CONSOLE_OPTION_CONNECT_VIA && !rows[2].disabled);
+  assert(rows[3].option == UI_CONSOLE_OPTION_REPAIR);
 
   assert(ui_console_option_rows(UI_CONSOLE_COOLDOWN, true, false, rows) == 3);
   assert(rows[0].disabled && rows[1].disabled && !rows[2].disabled);
@@ -94,7 +95,9 @@ static void test_option_rows_follow_status_and_routes(void) {
 static void test_change_icon_row_needs_a_storable_icon(void) {
   UiConsoleOptionRow rows[UI_CONSOLE_OPTION_ROWS_MAX];
 
-  assert(ui_console_option_rows(UI_CONSOLE_READY, true, true, rows) == UI_CONSOLE_OPTION_ROWS_MAX);
+  assert(ui_console_option_rows(UI_CONSOLE_STANDBY, true, true, rows) == UI_CONSOLE_OPTION_ROWS_MAX);
+  assert(rows[4].option == UI_CONSOLE_OPTION_CHANGE_ICON);
+  assert(ui_console_option_rows(UI_CONSOLE_READY, true, true, rows) == 4);
   assert(rows[3].option == UI_CONSOLE_OPTION_CHANGE_ICON);
 
   assert(ui_console_option_rows(UI_CONSOLE_COOLDOWN, false, true, rows) == 3);
